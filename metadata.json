@@ -1,0 +1,7 @@
+{
+  "name": "Gesture Ninja 3D",
+  "description": "A high-performance gesture-controlled fruit slicing game using Three.js and MediaPipe Hands. Slice emojis with your index finger!",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}
