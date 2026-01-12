@@ -1,5 +1,5 @@
 
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import * as THREE from 'three';
 import { Hands } from '@mediapipe/hands';
 import { Camera } from '@mediapipe/camera_utils';
@@ -10,12 +10,16 @@ import { audioService } from './services/audio';
 // Helper for emojis
 const EMOJIS = ['😊', '😎', '😜', '😇', '🤠', '🤡', '🤖', '🦊', '🦁', '🐵'];
 
+// Device detection
+const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+
 const App: React.FC = () => {
   const [score, setScore] = useState(0);
   const [status, setStatus] = useState<GameStatus>(GameStatus.IDLE);
   const [loading, setLoading] = useState(true);
   const [loadingText, setLoadingText] = useState('Initializing...');
-  const [density, setDensity] = useState(5);
+  const [loadingStartTime] = useState(Date.now());
+  const [density, setDensity] = useState(isMobile ? 3 : 5);
   const [batchSize, setBatchSize] = useState(1);
   const [showSettings, setShowSettings] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
@@ -36,6 +40,25 @@ const App: React.FC = () => {
   // MediaPipe State
   const handsRef = useRef<Hands | null>(null);
 
+  // Mobile-optimized settings
+  const deviceSettings = useMemo(() => ({
+    cameraWidth: isMobile ? 320 : 640,
+    cameraHeight: isMobile ? 240 : 480,
+    modelComplexity: isMobile ? 0 : 1, // 0 = lite, 1 = full
+    maxPixelRatio: isMobile ? 2 : window.devicePixelRatio,
+    particleCount: isMobile ? 4 : 8,
+  }), []);
+
+  // Loading timeout warning
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (loading) {
+        setLoadingText('Loading taking longer than expected. Please wait or try refreshing...');
+      }
+    }, 15000);
+    return () => clearTimeout(timer);
+  }, [loading]);
+
   // Initialize Three.js
   useEffect(() => {
     if (!threeContainerRef.current) return;
@@ -47,12 +70,13 @@ const App: React.FC = () => {
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: !isMobile, // Disable antialiasing on mobile for performance
       alpha: true,
-      preserveDrawingBuffer: true // Required for screenshot capture
+      preserveDrawingBuffer: true,
+      powerPreference: isMobile ? 'low-power' : 'high-performance'
     });
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setPixelRatio(Math.min(deviceSettings.maxPixelRatio, window.devicePixelRatio));
     threeContainerRef.current.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
@@ -63,7 +87,7 @@ const App: React.FC = () => {
     scene.add(directionalLight);
 
     // Blade / Saber
-    const bladeGeo = new THREE.SphereGeometry(0.1, 16, 16);
+    const bladeGeo = new THREE.SphereGeometry(0.1, isMobile ? 8 : 16, isMobile ? 8 : 16);
     const bladeMat = new THREE.MeshBasicMaterial({ color: 0x00ffff });
     const blade = new THREE.Mesh(bladeGeo, bladeMat);
     blade.visible = false;
@@ -137,7 +161,7 @@ const App: React.FC = () => {
       window.removeEventListener('resize', handleResize);
       renderer.dispose();
     };
-  }, []);
+  }, [deviceSettings]);
 
   // Screenshot Logic
   const takeScreenshot = useCallback(async () => {
@@ -146,29 +170,24 @@ const App: React.FC = () => {
     const gameCanvas = rendererRef.current.domElement;
     const handsCanvas = canvasRef.current;
 
-    // Create a temporary compositing canvas
     const tempCanvas = document.createElement('canvas');
     tempCanvas.width = gameCanvas.width;
     tempCanvas.height = gameCanvas.height;
     const ctx = tempCanvas.getContext('2d');
     if (!ctx) return;
 
-    // 1. Draw 3D Game
     ctx.drawImage(gameCanvas, 0, 0);
 
-    // 2. Draw Hands Overlay (composited as it appears in UI)
     const overlayWidth = tempCanvas.width * 0.25;
     const overlayHeight = (handsCanvas.height / handsCanvas.width) * overlayWidth;
     const padding = 20;
 
-    // Draw a shadow/border for the overlay in the screenshot
     ctx.shadowBlur = 15;
     ctx.shadowColor = 'rgba(0,0,0,0.5)';
     ctx.fillStyle = '#000';
     ctx.fillRect(tempCanvas.width - overlayWidth - padding - 4, tempCanvas.height - overlayHeight - padding - 4, overlayWidth + 8, overlayHeight + 8);
     ctx.shadowBlur = 0;
 
-    // Draw the mirrored camera/hands canvas
     ctx.save();
     ctx.translate(tempCanvas.width - padding, 0);
     ctx.scale(-1, 1);
@@ -181,18 +200,14 @@ const App: React.FC = () => {
 
     const dataUrl = tempCanvas.toDataURL('image/png');
 
-    // "Send to project root" - In this environment, we simulate saving to a file
     try {
       const fileName = `ninja_shot_${Date.now()}.png`;
       console.log(`[Screenshot Service] Saving ${fileName} to project root...`);
-      // We perform a simulated POST to represent the file being "sent"
       await fetch('/api/save-screenshot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fileName, data: dataUrl })
-      }).catch(() => {
-        // Fallback for demo environments: just log success
-      });
+      }).catch(() => { });
     } catch (e) {
       console.error("Screenshot persistence failed", e);
     }
@@ -231,7 +246,8 @@ const App: React.FC = () => {
     audioService.playSlice();
     setScore(s => s + 1);
 
-    const particlesCount = 8;
+    // Reduced particles on mobile
+    const particlesCount = deviceSettings.particleCount;
     for (let i = 0; i < particlesCount; i++) {
       const pGeo = new THREE.SphereGeometry(0.1, 4, 4);
       const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
@@ -320,20 +336,20 @@ const App: React.FC = () => {
   // MediaPipe Setup
   useEffect(() => {
     audioService.init();
-    setLoadingText('Loading hand tracking model...');
+    setLoadingText(isMobile ? 'Loading (mobile mode)...' : 'Loading hand tracking model...');
 
     const hands = new Hands({
       locateFile: (file: string) => {
-        // Use CDN for model files as they are large binary files
         return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
       }
     });
 
+    // Use lite model on mobile for better performance
     hands.setOptions({
       maxNumHands: 1,
-      modelComplexity: 1,
-      minDetectionConfidence: 0.5,
-      minTrackingConfidence: 0.5
+      modelComplexity: deviceSettings.modelComplexity as 0 | 1,
+      minDetectionConfidence: isMobile ? 0.6 : 0.5,
+      minTrackingConfidence: isMobile ? 0.6 : 0.5
     });
 
     hands.onResults((results: any) => {
@@ -346,8 +362,8 @@ const App: React.FC = () => {
 
       if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
         const landmarks = results.multiHandLandmarks[0];
-        drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, { color: '#00FF00', lineWidth: 5 });
-        drawLandmarks(canvasCtx, landmarks, { color: '#FF0000', lineWidth: 2 });
+        drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, { color: '#00FF00', lineWidth: isMobile ? 3 : 5 });
+        drawLandmarks(canvasCtx, landmarks, { color: '#FF0000', lineWidth: isMobile ? 1 : 2 });
 
         const indexTip = landmarks[8];
         const x = (indexTip.x - 0.5) * -10;
@@ -360,7 +376,7 @@ const App: React.FC = () => {
 
           bladeRef.current.position.lerp(targetPos, 0.4);
           bladeRef.current.visible = true;
-          bladeRef.current.scale.setScalar(1 + speed * 2); // Dynamic sword thickness
+          bladeRef.current.scale.setScalar(1 + speed * 2);
 
           bladeTrailRef.current.push({ pos: bladeRef.current.position.clone(), time: Date.now() });
         }
@@ -369,7 +385,7 @@ const App: React.FC = () => {
       }
     });
 
-    // Initialize camera with better error handling
+    // Initialize camera with device-specific settings
     const initCamera = async () => {
       if (!videoRef.current) return;
 
@@ -382,8 +398,8 @@ const App: React.FC = () => {
               await hands.send({ image: videoRef.current });
             }
           },
-          width: 640,
-          height: 480
+          width: deviceSettings.cameraWidth,
+          height: deviceSettings.cameraHeight
         });
 
         await camera.start();
@@ -400,7 +416,7 @@ const App: React.FC = () => {
     return () => {
       hands.close();
     };
-  }, []);
+  }, [deviceSettings]);
 
   return (
     <div className="relative w-screen h-screen overflow-hidden font-sans select-none">
@@ -423,6 +439,9 @@ const App: React.FC = () => {
         <div className="mt-2 text-6xl font-black text-white drop-shadow-md">
           {score}
         </div>
+        {isMobile && !loading && (
+          <div className="mt-1 text-xs text-cyan-300/70">Mobile Mode</div>
+        )}
       </div>
 
       {/* Settings Panel (Top Right) */}
@@ -439,19 +458,21 @@ const App: React.FC = () => {
 
         {showSettings && (
           <div className="mt-4 p-5 rounded-2xl bg-black/60 border border-cyan-500/30 backdrop-blur-xl w-72 shadow-2xl animate-in fade-in slide-in-from-top-4 duration-200">
-            {/* Recording Toggle */}
-            <div className="mb-6 pb-4 border-b border-white/10">
-              <div className="flex justify-between items-center mb-2">
-                <span className="text-xs font-bold text-red-400 uppercase tracking-widest">Auto Screenshots</span>
-                <button
-                  onClick={() => setIsRecording(!isRecording)}
-                  className={`px-3 py-1 rounded-full text-[10px] font-black transition-colors ${isRecording ? 'bg-red-600 text-white' : 'bg-gray-700 text-gray-400'}`}
-                >
-                  {isRecording ? 'STOP' : 'START'}
-                </button>
+            {/* Recording Toggle - Hide on mobile */}
+            {!isMobile && (
+              <div className="mb-6 pb-4 border-b border-white/10">
+                <div className="flex justify-between items-center mb-2">
+                  <span className="text-xs font-bold text-red-400 uppercase tracking-widest">Auto Screenshots</span>
+                  <button
+                    onClick={() => setIsRecording(!isRecording)}
+                    className={`px-3 py-1 rounded-full text-[10px] font-black transition-colors ${isRecording ? 'bg-red-600 text-white' : 'bg-gray-700 text-gray-400'}`}
+                  >
+                    {isRecording ? 'STOP' : 'START'}
+                  </button>
+                </div>
+                <p className="text-[10px] text-gray-500 italic">Sends a composite screenshot to project root every 2s.</p>
               </div>
-              <p className="text-[10px] text-gray-500 italic">Sends a composite screenshot to project root every 2s.</p>
-            </div>
+            )}
 
             {/* Density Setting */}
             <div className="mb-6">
@@ -462,7 +483,7 @@ const App: React.FC = () => {
               <input
                 type="range"
                 min="1"
-                max="10"
+                max={isMobile ? 5 : 10}
                 value={density}
                 onChange={(e) => setDensity(parseInt(e.target.value))}
                 className="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-cyan-400"
@@ -478,7 +499,7 @@ const App: React.FC = () => {
               <input
                 type="range"
                 min="1"
-                max="5"
+                max={isMobile ? 3 : 5}
                 value={batchSize}
                 onChange={(e) => setBatchSize(parseInt(e.target.value))}
                 className="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-pink-400"
@@ -500,17 +521,29 @@ const App: React.FC = () => {
       {loading && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 z-50">
           <div className="w-16 h-16 border-4 border-cyan-500 border-t-transparent rounded-full animate-spin mb-4"></div>
-          <p className="text-xl font-medium text-cyan-500">{loadingText}</p>
-          <p className="text-sm text-gray-400 mt-2">First load may take a moment...</p>
+          <p className="text-xl font-medium text-cyan-500 text-center px-4">{loadingText}</p>
+          <p className="text-sm text-gray-400 mt-2">
+            {isMobile ? 'Optimized for mobile' : 'First load may take a moment...'}
+          </p>
+          {Date.now() - loadingStartTime > 10000 && (
+            <p className="text-xs text-yellow-400 mt-4 px-4 text-center">
+              Tip: Ensure good network connection for model download
+            </p>
+          )}
         </div>
       )}
 
       {/* Camera Feed Overlay */}
-      <div className="absolute bottom-4 right-4 w-64 h-48 rounded-2xl overflow-hidden border-4 border-cyan-500/30 shadow-2xl bg-black z-20 group transition-transform hover:scale-105">
+      <div className={`absolute bottom-4 right-4 ${isMobile ? 'w-32 h-24' : 'w-64 h-48'} rounded-2xl overflow-hidden border-4 border-cyan-500/30 shadow-2xl bg-black z-20 group transition-transform hover:scale-105`}>
         <video ref={videoRef} className="hidden" playsInline muted />
-        <canvas ref={canvasRef} width={640} height={480} className="w-full h-full object-cover mirror" />
+        <canvas
+          ref={canvasRef}
+          width={deviceSettings.cameraWidth}
+          height={deviceSettings.cameraHeight}
+          className="w-full h-full object-cover mirror"
+        />
         <div className="absolute bottom-2 left-2 bg-black/60 px-2 py-0.5 rounded text-[10px] text-cyan-400 uppercase tracking-widest font-bold">
-          Live Hand Tracking
+          {isMobile ? 'Tracking' : 'Live Hand Tracking'}
         </div>
       </div>
     </div>
